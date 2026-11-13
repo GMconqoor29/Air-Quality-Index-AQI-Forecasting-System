@@ -20,6 +20,19 @@ trap cleanup EXIT INT TERM
 .venv/bin/python src/serving/server.py &
 BACKEND_PID=$!
 
+echo "Waiting for Backend API (http://127.0.0.1:5000/api/health)..."
+for i in $(seq 1 60); do
+    if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
+        echo "Backend API exited unexpectedly during startup."
+        exit 1
+    fi
+    if curl -fsS "http://127.0.0.1:5000/api/health" >/dev/null 2>&1; then
+        echo "Backend API is ready."
+        break
+    fi
+    sleep 1
+done
+
 cd "$ROOT_DIR/frontend"
 npm run dev
 

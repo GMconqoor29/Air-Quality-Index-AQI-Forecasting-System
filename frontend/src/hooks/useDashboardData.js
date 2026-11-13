@@ -2,25 +2,29 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchAlertHistory,
   fetchCurrentReading,
+  fetchDevices,
   fetchHistoricalData,
   fetchModelComparison,
+  fetchSensorTelemetry,
   syncTelemetryBackend,
 } from '../api/aqiApi';
 
-const REFRESH_INTERVAL_MS = 60_000;
+const REFRESH_INTERVAL_MS = 30_000; // Matches ESP32 REPORT_INTERVAL_SEC (30s)
+const ERROR_RETRY_INTERVAL_MS = 3_000; // Fast auto-recovery while backend is warming up
 const DEFAULT_HOURS = 168; // 7 days, enough for every chart range
 
 /**
- * Central data hook for the dashboard. Loads the current reading, historical
- * series, model comparison and alert history in parallel, and optionally polls
- * on a fixed interval. The forecast is handled by `ForecastCard` on its own so
- * its horizon/model controls can refetch just that slice.
+ * Central data hook for the dashboard. Loads the current fused reading,
+ * historical series, model comparison, alert history, edge device status,
+ * and sub-hourly CO2/sensor telemetry in parallel.
  */
 export function useDashboardData(hours = DEFAULT_HOURS) {
   const [current, setCurrent] = useState(null);
   const [historical, setHistorical] = useState([]);
   const [modelComparison, setModelComparison] = useState([]);
   const [alerts, setAlerts] = useState([]);
+  const [deviceInfo, setDeviceInfo] = useState({ devices: [], mqtt: { enabled: false } });
+  const [sensorTelemetry, setSensorTelemetry] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
@@ -35,20 +39,25 @@ export function useDashboardData(hours = DEFAULT_HOURS) {
       inFlight.current = true;
       if (isRefresh) setRefreshing(true);
       try {
-        const [current, historical, modelComparison, alerts] = await Promise.all([
-          fetchCurrentReading(),
-          fetchHistoricalData(hours),
-          fetchModelComparison(),
-          fetchAlertHistory(),
-        ]);
+        const [current, historical, modelComparison, alerts, deviceInfo, sensorTelemetry] =
+          await Promise.all([
+            fetchCurrentReading(),
+            fetchHistoricalData(hours),
+            fetchModelComparison(),
+            fetchAlertHistory(),
+            fetchDevices(),
+            fetchSensorTelemetry(null, 120).catch(() => []),
+          ]);
         setCurrent(current);
         setHistorical(historical);
         setModelComparison(modelComparison);
         setAlerts(alerts);
+        setDeviceInfo(deviceInfo);
+        setSensorTelemetry(sensorTelemetry);
         setError(null);
         setLastUpdated(new Date());
       } catch (err) {
-        setError(err?.message || 'Unable to load data.');
+        setError(err?.message || 'Unable to load data from backend.');
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -64,13 +73,18 @@ export function useDashboardData(hours = DEFAULT_HOURS) {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = setInterval(() => load(true), REFRESH_INTERVAL_MS);
+    const delayMs = error ? ERROR_RETRY_INTERVAL_MS : REFRESH_INTERVAL_MS;
+    const id = setInterval(() => load(true), delayMs);
     return () => clearInterval(id);
-  }, [autoRefresh, load]);
+  }, [autoRefresh, error, load]);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
-    await syncTelemetryBackend();
+    try {
+      await syncTelemetryBackend();
+    } catch {
+      // Proceed to load so load() reports exact backend error if unreachable.
+    }
     return load(true);
   }, [load]);
 
@@ -79,6 +93,8 @@ export function useDashboardData(hours = DEFAULT_HOURS) {
     historical,
     modelComparison,
     alerts,
+    deviceInfo,
+    sensorTelemetry,
     loading,
     refreshing,
     error,

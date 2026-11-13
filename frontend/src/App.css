@@ -676,6 +676,12 @@
   color: var(--text-primary);
 }
 
+.banner-warning {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--text-primary);
+}
+
 .panel-loading,
 .panel-error,
 .panel-empty {
@@ -759,7 +765,7 @@
 }
 
 .gauge-unit {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
   letter-spacing: 0.14em;
@@ -767,45 +773,46 @@
 }
 
 .gauge-value {
-  font-size: 48px;
+  font-size: 52px;
   font-weight: 700;
   letter-spacing: -0.03em;
 }
 
 .gauge-dominant {
   margin-top: 6px;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--text-secondary);
 }
 
 .gauge-deltas {
   width: 100%;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 14px;
 }
 
 .gauge-delta-cell {
   background: var(--bg-tertiary);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 7px 10px;
+  padding: 10px 14px;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  gap: 2px;
+  justify-content: space-between;
 }
 
 .gauge-delta-label {
-  font-size: 9.5px;
-  color: var(--text-muted);
-  letter-spacing: 0.08em;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.06em;
 }
 
 .gauge-delta-val {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 700;
   color: var(--text-primary);
 }
 
@@ -817,40 +824,9 @@
   color: #10b981;
 }
 
-.gauge-spectrum {
-  width: 100%;
-  margin-top: 12px;
-}
-
-.gauge-spectrum-bar {
-  position: relative;
-  display: flex;
-  height: 5px;
-  border-radius: 999px;
-  overflow: visible;
-  gap: 2px;
-}
-
-.gauge-spectrum-seg {
-  height: 100%;
-  border-radius: 2px;
-  opacity: 0.75;
-}
-
-.gauge-spectrum-marker {
-  position: absolute;
-  top: -4px;
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: var(--bg-primary);
-  border: 3px solid var(--accent);
-  transform: translateX(-50%);
-}
-
 .gauge-advice {
   margin-top: 12px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--text-secondary);
   text-align: center;
   line-height: 1.5;
@@ -1020,27 +996,28 @@
 
 /* Trajectory Strip */
 .forecast-trajectory {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
   margin-top: 16px;
-  padding: 10px 12px;
+  padding: 8px 10px;
   background: var(--bg-tertiary);
   border: 1px solid var(--border);
   border-radius: 8px;
 }
 
 .trajectory-node {
-  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
-  padding: 6px 8px;
+  justify-content: center;
+  gap: 3px;
+  padding: 8px 10px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-primary);
+  text-align: center;
 }
 
 .trajectory-btn {
@@ -1059,18 +1036,19 @@
 }
 
 .trajectory-step {
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 600;
   color: var(--text-muted);
+  letter-spacing: 0.06em;
 }
 
 .trajectory-val {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 700;
 }
 
 .trajectory-arrow {
-  color: var(--text-muted);
-  font-size: 13px;
+  display: none;
 }
 
 /* Confidence Interval Grid */
@@ -1085,41 +1063,50 @@
   background: var(--bg-tertiary);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 10px 6px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  justify-content: center;
+  text-align: center;
+  gap: 4px;
+  min-height: 56px;
 }
 
 .forecast-ci-cell-label {
-  font-size: 9.5px;
+  font-size: 10px;
   color: var(--text-muted);
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+  width: 100%;
 }
 
 .forecast-ci-cell-val {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 700;
   color: var(--text-primary);
+  text-align: center;
+  white-space: nowrap;
 }
 
-/* ===== MOD-02: 5-Channel IoT Sensor Tiles (2 + 3 Bento Grid) ===== */
+/* ===== MOD-02: 6-Channel IoT Sensor Tiles (3 × 2 Bento Grid) ===== */
 .stat-tiles {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
   gap: 12px;
 }
 
-.stat-tile:nth-child(1),
-.stat-tile:nth-child(2) {
-  grid-column: span 3;
+.stat-tile {
+  grid-column: span 2;
 }
 
-.stat-tile:nth-child(3),
-.stat-tile:nth-child(4),
-.stat-tile:nth-child(5) {
-  grid-column: span 2;
+@media (max-width: 900px) {
+  .stat-tile {
+    grid-column: span 3;
+  }
 }
 
 @media (max-width: 640px) {
@@ -1127,6 +1114,7 @@
     grid-template-columns: 1fr;
   }
 
+  .stat-tile,
   .stat-tile:nth-child(n) {
     grid-column: span 1;
   }
@@ -1769,4 +1757,102 @@
   .pipeline-stage-arrow {
     display: none;
   }
+}
+
+/* AirSense edge node status */
+.device-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.device-item {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.device-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.device-id {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.device-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0;
+  font-size: 0.78rem;
+}
+
+.device-grid dt {
+  color: var(--text-muted);
+}
+
+.device-grid dd {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.device-quality {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.device-chip {
+  padding: 0.15rem 0.5rem;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  border: 1px solid var(--text-muted);
+  border-radius: 999px;
+}
+
+.device-chip.is-valid {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.device-chip.is-warming {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.device-chip.is-fault {
+  color: #f43f5e;
+  border-color: rgba(244, 63, 94, 0.6);
+  background: rgba(244, 63, 94, 0.14);
+}
+
+.device-fault-box {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  background: rgba(244, 63, 94, 0.08);
+  font-size: 0.78rem;
+  color: var(--text-primary);
+}
+
+.device-fault-row {
+  line-height: 1.4;
+}
+
+.device-empty {
+  color: var(--text-secondary);
+}
+
+.device-hint {
+  font-size: 0.72rem;
+  color: var(--text-muted);
 }

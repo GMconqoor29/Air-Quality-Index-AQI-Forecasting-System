@@ -29,12 +29,40 @@ const SEVERITY = {
     icon: FiInfo,
     tier: 'warning',
   },
+  sensor_fault: {
+    code: 'SEN-404',
+    label: 'Sensor Fault',
+    color: '#f43f5e',
+    bg: 'rgba(244, 63, 94, 0.14)',
+    border: 'rgba(244, 63, 94, 0.35)',
+    icon: FiAlertOctagon,
+    tier: 'hardware',
+  },
+  hardware_brownout: {
+    code: 'PWR-503',
+    label: 'Brownout Reset',
+    color: '#f59e0b',
+    bg: 'rgba(245, 158, 11, 0.14)',
+    border: 'rgba(245, 158, 11, 0.35)',
+    icon: FiAlertTriangle,
+    tier: 'hardware',
+  },
+  device_offline: {
+    code: 'DEV-408',
+    label: 'Node Offline',
+    color: '#f59e0b',
+    bg: 'rgba(245, 158, 11, 0.14)',
+    border: 'rgba(245, 158, 11, 0.35)',
+    icon: FiAlertTriangle,
+    tier: 'hardware',
+  },
 };
 
 const FILTERS = [
   { key: 'all', label: 'All Events' },
-  { key: 'critical', label: 'Critical (Observed)' },
-  { key: 'warning', label: 'Projected Warnings' },
+  { key: 'hardware', label: 'Hardware & Sensors' },
+  { key: 'critical', label: 'Critical (AQI)' },
+  { key: 'warning', label: 'AQI Warnings' },
 ];
 
 function relativeTime(iso) {
@@ -49,7 +77,7 @@ function relativeTime(iso) {
 
 /**
  * Operational anomaly & alert log with severity filters, incident codes,
- * and non-color-exclusive icons/badges.
+ * and dedicated hardware/sensor fault classification.
  */
 export default function AlertPanel({ alerts, loading, error, limit }) {
   const [filter, setFilter] = useState('all');
@@ -62,7 +90,9 @@ export default function AlertPanel({ alerts, loading, error, limit }) {
     return limit ? filtered.slice(0, limit) : filtered;
   }, [alerts, filter, limit]);
 
+  const hardwareCount = alerts.filter((a) => SEVERITY[a.type]?.tier === 'hardware').length;
   const criticalCount = alerts.filter((a) => SEVERITY[a.type]?.tier === 'critical').length;
+  const warningCount = alerts.filter((a) => SEVERITY[a.type]?.tier === 'warning').length;
 
   if (loading) return <div className="panel-loading mono">Scanning anomaly log…</div>;
   if (error) return <div className="panel-error">{error}</div>;
@@ -83,7 +113,7 @@ export default function AlertPanel({ alerts, loading, error, limit }) {
           ))}
         </div>
         <span className="alert-summary mono">
-          {criticalCount} CRITICAL · {alerts.length - criticalCount} PROJECTED
+          {hardwareCount} HARDWARE · {criticalCount} CRITICAL · {warningCount} PROJECTED
         </span>
       </div>
 
@@ -94,6 +124,12 @@ export default function AlertPanel({ alerts, loading, error, limit }) {
           {rows.map((a) => {
             const sev = SEVERITY[a.type] ?? SEVERITY.forecast_high;
             const Icon = sev.icon;
+            const hardwareBadge =
+              a.type === 'hardware_brownout'
+                ? 'POWER'
+                : a.type === 'device_offline'
+                  ? 'NODE'
+                  : 'FAULT';
             return (
               <li key={a.id} className="alert-item">
                 <span
@@ -120,9 +156,11 @@ export default function AlertPanel({ alerts, loading, error, limit }) {
                   </div>
                 </div>
                 <div className="alert-aqi-box">
-                  <span className="alert-aqi-label mono">PEAK INDEX</span>
+                  <span className="alert-aqi-label mono">
+                    {a.aqiValue == null ? 'HARDWARE' : 'PEAK INDEX'}
+                  </span>
                   <span className="alert-aqi mono" style={{ color: sev.color }}>
-                    AQI {a.aqiValue}
+                    {a.aqiValue == null ? hardwareBadge : `AQI ${a.aqiValue}`}
                   </span>
                 </div>
               </li>

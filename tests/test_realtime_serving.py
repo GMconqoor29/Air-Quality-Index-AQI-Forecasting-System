@@ -27,6 +27,8 @@ class TestRealtimeServing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = os.path.join(tmpdir, "test_aqi.db")
             store = RealtimeDataStore(db_path=db_path)
+            store.export_collected_csv = lambda *args, **kwargs: {}
+            store.export_sensor_csv = lambda *args, **kwargs: {}
             store.ensure_warm_start(hours=72)
             history = store.get_historical_readings(hours=48)
             self.assertEqual(len(history), 48)

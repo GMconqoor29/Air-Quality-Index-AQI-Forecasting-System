@@ -1,0 +1,20 @@
+# Firmware Headers (`firmware/include/`)
+
+Headers are organized by domain and aggregated where appropriate:
+
+- `config.h`: Umbrella header including `config/pins.h`, `config/device_constants.h`, `config/mqtt_ca.h`, and the git-ignored `config/secrets.h`.
+- `config/`:
+  - `pins.h`: Hardware GPIO and I2C pin definitions (`DHT_PIN`, `I2C_SDA_PIN`, `I2C_SCL_PIN`, `SCD40_ADDR`).
+  - `device_constants.h`: `DEVICE_ID`, `DEFAULT_BOOT_ID`, `REPORT_INTERVAL_SEC`, and `WIFI_TX_POWER`.
+  - `mqtt_ca.h`: Root CA certificate (`MQTT_ROOT_CA`) for TLS MQTT connections.
+  - `secrets.example.h`: Template for `secrets.h` (default/backup Wi-Fi credentials and MQTT broker settings).
+- `connectivity/connectivity.h`: Wi-Fi (`WiFiMulti`) and MQTT connection manager supporting both plain TCP (`1883`) and TLS (`8883`/`8884`).
+- `sensors/`:
+  - `environment_sensor.h`: High-level facade coordinating DHT22 and SCD40 acquisition with automatic temperature/humidity fallback.
+  - `scd40.h`: I2C driver for the Sensirion SCD40 CO2/temperature/humidity sensor.
+  - `sensor_types.h`: `EnvironmentReading` and `EnvironmentSource` definitions.
+- `system/`:
+  - `device_config.h`: NVS-backed runtime Wi-Fi and MQTT configuration (`DeviceConfig::load()`, `saveWifi()`, `saveMqtt()`, `resetToDefaults()`).
+  - `logger.h`: `logPrintf()` helper outputting to both USB CDC (`Serial`) and UART0 (`Serial0`).
+  - `serial_commands.h`: Non-blocking Serial CLI parser (`wifi`, `mqtt`, `status`, `reset`, `help`).
+- `telemetry/telemetry_builder.h`: Builds JSON telemetry payloads conforming to `contracts/schemas/telemetry.schema.json`.

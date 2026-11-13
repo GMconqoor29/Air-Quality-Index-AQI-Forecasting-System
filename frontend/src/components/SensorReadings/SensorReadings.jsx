@@ -1,4 +1,4 @@
-import { FiActivity, FiCloud, FiDroplet, FiLayers, FiThermometer } from 'react-icons/fi';
+import { FiActivity, FiCloud, FiDroplet, FiLayers, FiThermometer, FiWind } from 'react-icons/fi';
 import { formatSensorValue } from '../../utils/aqiHelpers';
 
 const METRICS = [
@@ -52,9 +52,19 @@ const METRICS = [
     refLabel: 'Boundary layer inversion',
     accent: '#14b8a6',
   },
+  {
+    key: 'co2Ppm',
+    code: 'CO₂',
+    label: 'Indoor CO₂ (SCD40)',
+    unit: 'ppm',
+    icon: FiWind,
+    decimals: 0,
+    refLabel: 'ASHRAE indoor < 1000 ppm',
+    accent: '#8b5cf6',
+  },
 ];
 
-/** Build an SVG polyline string for a 24h mini sparkline. */
+/** Build an SVG polyline string for a mini sparkline. */
 function buildSparkline(values, width = 120, height = 28) {
   if (!values.length) return '';
   const min = Math.min(...values);
@@ -70,17 +80,27 @@ function buildSparkline(values, width = 120, height = 28) {
 }
 
 /**
- * 5-Channel IoT Sensor Telemetry Strip with 24h mini-sparklines,
- * min/max range bars, and physical channel symbols.
+ * 6-Channel Telemetry Strip (PM2.5, PM10, Temp, RH, Pressure, plus SCD40 CO2)
+ * with mini-sparklines and min/max range bars.
  */
-export default function SensorReadings({ current, historical = [] }) {
+export default function SensorReadings({
+  current,
+  historical = [],
+  co2Ppm = null,
+  sensorTelemetry = [],
+}) {
   const recent24 = historical.slice(-24);
+  const co2Series = sensorTelemetry.map((d) => d.co2Ppm).filter((v) => v != null && !isNaN(v));
+  const resolvedCo2 = co2Ppm ?? (co2Series.length ? co2Series[co2Series.length - 1] : null);
 
   return (
     <div className="stat-tiles">
       {METRICS.map(({ key, code, label, unit, icon: Icon, decimals, refLabel, accent }) => {
-        const val = current?.[key];
-        const series = recent24.map((d) => d[key]).filter((v) => v != null && !isNaN(v));
+        const isCo2 = key === 'co2Ppm';
+        const val = isCo2 ? resolvedCo2 : current?.[key];
+        const series = isCo2
+          ? co2Series
+          : recent24.map((d) => d[key]).filter((v) => v != null && !isNaN(v));
         const min = series.length ? Math.min(...series) : null;
         const max = series.length ? Math.max(...series) : null;
         const sparkPoints = buildSparkline(series);
@@ -102,7 +122,7 @@ export default function SensorReadings({ current, historical = [] }) {
 
             <div className="stat-tile-value-row">
               <span className="stat-tile-value mono">
-                {current ? formatSensorValue(val, decimals) : '—'}
+                {val != null ? formatSensorValue(val, decimals) : '—'}
               </span>
               <span className="stat-tile-unit mono">{unit}</span>
             </div>
@@ -126,7 +146,7 @@ export default function SensorReadings({ current, historical = [] }) {
               <div className="stat-tile-range">
                 <div className="stat-tile-range-labels mono">
                   <span>L: {formatSensorValue(min, decimals)}</span>
-                  <span>24H</span>
+                  <span>{isCo2 ? 'RAW' : '24H'}</span>
                   <span>H: {formatSensorValue(max, decimals)}</span>
                 </div>
                 <div className="stat-tile-range-track">

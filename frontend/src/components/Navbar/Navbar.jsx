@@ -34,10 +34,19 @@ export default function Navbar({
   lastUpdated,
   currentAqi,
   alertCount = 0,
+  devices = [],
+  mqtt = {},
   open,
   onClose,
 }) {
   const category = getAQICategory(currentAqi);
+  const onlineCount = devices.filter((d) => d.online).length;
+  const telemetryTitle = mqtt?.enabled
+    ? mqtt.connected
+      ? 'MQTT Bridge Live'
+      : 'MQTT Connecting'
+    : 'Live API Pipeline';
+  const telemetrySub = `${onlineCount}/${devices.length} node(s) online · 30s poll`;
 
   return (
     <>
@@ -57,7 +66,7 @@ export default function Navbar({
         <div className="sidebar-station-card">
           <div className="sidebar-station-row">
             <span className="sidebar-station-label mono">COORDS</span>
-            <span className="sidebar-station-val mono">21.0285°N, 105.8542°E</span>
+            <span className="sidebar-station-val mono">21.0056°N, 105.8433°E</span>
           </div>
           <div className="sidebar-station-row">
             <span className="sidebar-station-label mono">WINDOW</span>
@@ -112,8 +121,8 @@ export default function Navbar({
           <div className="sidebar-status">
             <FiRadio className="sidebar-status-icon" aria-hidden="true" />
             <div className="sidebar-status-copy">
-              <span className="sidebar-status-title">Simulated Telemetry</span>
-              <span className="sidebar-status-sub mono">Diurnal PRNG · 168h buffer</span>
+              <span className="sidebar-status-title">{telemetryTitle}</span>
+              <span className="sidebar-status-sub mono">{telemetrySub}</span>
             </div>
           </div>
 

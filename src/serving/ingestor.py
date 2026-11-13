@@ -14,6 +14,18 @@ from src.serving.aqi_calculator import compute_aqi_from_pm
 
 VN_TZ = timezone(timedelta(hours=7))
 
+# Maps firmware SensorDriver channel names (schema v2) to canonical backend columns.
+# Adding a new sensor in firmware that reuses any of these channels requires no backend edits.
+SENSOR_CHANNEL_REGISTRY = {
+    "temperatureC": "temperature",
+    "humidityPct": "relative_humidity",
+    "co2Ppm": "co2_ppm",
+    "pm25UgM3": "pm25",
+    "dustEstimateUgM3": "pm25",
+    "pm10UgM3": "pm10",
+    "pressureHpa": "pressure",
+}
+
 
 def load_env_file(env_path: str = ".env") -> dict[str, str]:
     """Parse key=value pairs from `.env` into os.environ and return them."""
@@ -50,6 +62,7 @@ class RealtimeDataStore:
     def _connect(self):
         conn = sqlite3.connect(self.db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=15000")
         try:
             yield conn
             conn.commit()
@@ -58,6 +71,8 @@ class RealtimeDataStore:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS observations (
@@ -83,8 +98,67 @@ class RealtimeDataStore:
                     ci_high INTEGER NOT NULL,
                     peak_prob REAL
                 );
+
+                CREATE TABLE IF NOT EXISTS devices (
+                    device_id TEXT PRIMARY KEY,
+                    last_seen TEXT NOT NULL,
+                    last_message_id TEXT,
+                    boot_id TEXT,
+                    sequence INTEGER,
+                    time_quality TEXT,
+                    report_interval_sec INTEGER,
+                    temperature REAL,
+                    relative_humidity REAL,
+                    co2_ppm INTEGER,
+                    dust_estimate REAL,
+                    quality_json TEXT,
+                    errors_json TEXT,
+                    sensors_json TEXT,
+                    diagnostics_json TEXT,
+                    transport TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS sensor_telemetry (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_id TEXT NOT NULL,
+                    message_id TEXT,
+                    recorded_at TEXT NOT NULL,
+                    hour_timestamp TEXT NOT NULL,
+                    sequence INTEGER,
+                    temperature REAL,
+                    relative_humidity REAL,
+                    co2_ppm INTEGER,
+                    dust_estimate REAL,
+                    pm10 REAL,
+                    pressure REAL,
+                    quality_json TEXT,
+                    errors_json TEXT,
+                    sensors_json TEXT,
+                    transport TEXT,
+                    UNIQUE(device_id, message_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_sensor_telemetry_device_time
+                    ON sensor_telemetry (device_id, recorded_at DESC);
                 """
             )
+
+            # Idempotent column migrations for existing databases created with schema v1.
+            migrations = [
+                ("devices", "co2_ppm", "INTEGER"),
+                ("devices", "errors_json", "TEXT"),
+                ("devices", "sensors_json", "TEXT"),
+                ("devices", "diagnostics_json", "TEXT"),
+                ("sensor_telemetry", "pm10", "REAL"),
+                ("sensor_telemetry", "pressure", "REAL"),
+                ("sensor_telemetry", "errors_json", "TEXT"),
+                ("sensor_telemetry", "sensors_json", "TEXT"),
+            ]
+            for table, col, col_type in migrations:
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}")
+                except sqlite3.OperationalError:
+                    pass
 
     def ensure_warm_start(self, hours: int = 168) -> int:
         """Ensure at least `hours` contiguous hourly observations exist up to the current hour.
@@ -339,7 +413,9 @@ class RealtimeDataStore:
                 if aqi is None:
                     continue
 
-                source_tag = "openaq" if "pm25" in pm_info else (existing["source"] if existing else "warm_start")
+                source_tag = (
+                    "openaq" if "pm25" in pm_info else (existing["source"] if existing else "warm_start")
+                )
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO observations
@@ -505,6 +581,411 @@ class RealtimeDataStore:
             "source": "esp32_sensor",
         }
 
+    @staticmethod
+    def is_airsense_payload(payload: dict) -> bool:
+        """True when the payload follows the AirSense v1 or v2 telemetry contract."""
+        return (
+            isinstance(payload, dict)
+            and payload.get("schemaVersion") in (1, 2)
+            and ("values" in payload or "sensors" in payload)
+        )
+
+    def export_sensor_csv(self, csv_path: str = "Dataset/esp32_collected.csv") -> dict:
+        """Export raw ESP32 sensor telemetry to a dedicated CSV without mixing with OpenAQ."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT recorded_at, device_id, sequence, temperature, relative_humidity,
+                       co2_ppm, dust_estimate, pm10, pressure, transport
+                FROM sensor_telemetry
+                ORDER BY id ASC
+                """
+            ).fetchall()
+
+        if not rows:
+            return {"saved_rows": 0, "sensor_csv": csv_path}
+
+        records = [
+            {
+                "Recorded At": r["recorded_at"],
+                "Device ID": r["device_id"],
+                "Sequence": r["sequence"],
+                "Temperature": r["temperature"],
+                "Relative Humidity": r["relative_humidity"],
+                "CO2 ppm": r["co2_ppm"],
+                "Dust Estimate": r["dust_estimate"],
+                "PM10": r["pm10"],
+                "Pressure": r["pressure"],
+                "Transport": r["transport"],
+            }
+            for r in rows
+        ]
+        os.makedirs(os.path.dirname(csv_path) or ".", exist_ok=True)
+        pd.DataFrame(records).to_csv(csv_path, index=False)
+        return {"saved_rows": len(records), "sensor_csv": csv_path}
+
+    def ingest_airsense_telemetry(self, payload: dict, transport: str = "mqtt") -> dict:
+        """Ingest an AirSense v1/v2 contract message into dedicated sensor tables.
+
+        Raw sub-hourly readings (e.g., 30s cadence) are appended to `sensor_telemetry`
+        and the latest device state (including per-sensor errors and brownout
+        diagnostics) is updated in `devices`. Reference API data in `observations`
+        is never overwritten so OpenAQ / Open-Meteo ground truth stays clean.
+        """
+        schema_version = payload.get("schemaVersion")
+        if schema_version not in (1, 2):
+            raise ValueError("Unsupported AirSense schemaVersion (expected 1 or 2).")
+        device_id = str(payload.get("deviceId") or "").strip()
+        if not device_id:
+            raise ValueError("AirSense telemetry is missing deviceId.")
+
+        values = payload.get("values")
+        sensors = payload.get("sensors")
+        if not isinstance(values, dict) and not isinstance(sensors, dict):
+            raise ValueError("AirSense telemetry must contain 'values' or 'sensors'.")
+        values = values if isinstance(values, dict) else {}
+        sensors = sensors if isinstance(sensors, dict) else {}
+
+        now_vn = datetime.now(VN_TZ)
+        measured_at = payload.get("measuredAt")
+        if measured_at and payload.get("timeQuality") == "SYNCED":
+            dt = pd.to_datetime(measured_at, utc=True).astimezone(VN_TZ)
+        else:
+            dt = now_vn  # Unsynchronized node clock: use server receive time.
+        recorded_at = dt.isoformat()
+        hour_ts = dt.replace(minute=0, second=0, microsecond=0).isoformat()
+
+        message_id = payload.get("messageId")
+        with self._connect() as conn:
+            prev = conn.execute(
+                "SELECT last_message_id FROM devices WHERE device_id = ?", (device_id,)
+            ).fetchone()
+        if prev and message_id and prev["last_message_id"] == message_id:
+            return {"status": "replay", "deviceId": device_id, "messageId": message_id}
+
+        quality = dict(payload.get("quality") or {})
+        errors = dict(payload.get("errors") or {})
+        diagnostics = payload.get("diagnostics") or {}
+
+        canonical: dict[str, float | int] = {}
+
+        if sensors:
+            for sensor_id, entry in sensors.items():
+                if not isinstance(entry, dict):
+                    continue
+                status = entry.get("status")
+                if status:
+                    quality[sensor_id] = status
+                err_code = entry.get("error")
+                if err_code:
+                    errors[sensor_id] = err_code
+                elif sensor_id in errors and status == "VALID":
+                    errors.pop(sensor_id, None)
+
+                if status != "VALID":
+                    continue
+                channels = entry.get("channels") or {}
+                if not isinstance(channels, dict):
+                    continue
+                for ch_name, ch_val in channels.items():
+                    target = SENSOR_CHANNEL_REGISTRY.get(ch_name)
+                    if target and target not in canonical and ch_val is not None:
+                        canonical[target] = float(ch_val)
+
+        # Fallback / v1 compatibility: read fixed `values` + `quality` when `sensors` is absent
+        if not sensors and values:
+            temperature = values.get("temperatureC")
+            humidity = values.get("humidityPct")
+            if "dht22" in quality or "scd40" in quality:
+                temp_hum_sensor_valid = (
+                    quality.get("dht22") == "VALID" or quality.get("scd40") == "VALID"
+                )
+            elif "sht30" in quality:
+                temp_hum_sensor_valid = quality.get("sht30") == "VALID"
+            else:
+                temp_hum_sensor_valid = True
+
+            if temp_hum_sensor_valid and temperature is not None:
+                canonical["temperature"] = float(temperature)
+            if temp_hum_sensor_valid and humidity is not None:
+                canonical["relative_humidity"] = float(humidity)
+
+            dust = values.get("dustEstimateUgM3")
+            if quality.get("dust") == "VALID" and dust is not None:
+                canonical["pm25"] = float(dust)
+
+            co2_ppm = values.get("co2Ppm")
+            if quality.get("scd40") == "VALID" and co2_ppm is not None:
+                canonical["co2_ppm"] = float(co2_ppm)
+
+        temp_val = round(float(canonical["temperature"]), 2) if "temperature" in canonical else None
+        rh_val = round(float(canonical["relative_humidity"]), 2) if "relative_humidity" in canonical else None
+        co2_val = int(round(float(canonical["co2_ppm"]))) if "co2_ppm" in canonical else None
+        dust_val = round(float(canonical["pm25"]), 2) if "pm25" in canonical else None
+        pm10_val = round(float(canonical["pm10"]), 2) if "pm10" in canonical else None
+        pres_val = round(float(canonical["pressure"]), 2) if "pressure" in canonical else None
+
+        has_valid_reading = any(
+            v is not None for v in (temp_val, rh_val, co2_val, dust_val, pm10_val, pres_val)
+        )
+
+        telemetry_row = None
+        if has_valid_reading:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO sensor_telemetry
+                    (device_id, message_id, recorded_at, hour_timestamp, sequence,
+                     temperature, relative_humidity, co2_ppm, dust_estimate, pm10, pressure,
+                     quality_json, errors_json, sensors_json, transport)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        device_id,
+                        message_id,
+                        recorded_at,
+                        hour_ts,
+                        payload.get("sequence"),
+                        temp_val,
+                        rh_val,
+                        co2_val,
+                        dust_val,
+                        pm10_val,
+                        pres_val,
+                        json.dumps(quality),
+                        json.dumps(errors),
+                        json.dumps(sensors),
+                        transport,
+                    ),
+                )
+            telemetry_row = {
+                "deviceId": device_id,
+                "recordedAt": recorded_at,
+                "hourTimestamp": hour_ts,
+                "temperature": temp_val,
+                "relativeHumidity": rh_val,
+                "co2Ppm": co2_val,
+                "dustEstimate": dust_val,
+                "pm10": pm10_val,
+                "pressure": pres_val,
+                "transport": transport,
+            }
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO devices
+                (device_id, last_seen, last_message_id, boot_id, sequence, time_quality,
+                 report_interval_sec, temperature, relative_humidity, co2_ppm, dust_estimate,
+                 quality_json, errors_json, sensors_json, diagnostics_json, transport)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    device_id,
+                    now_vn.isoformat(),
+                    message_id,
+                    payload.get("bootId"),
+                    payload.get("sequence"),
+                    payload.get("timeQuality"),
+                    payload.get("reportIntervalSec"),
+                    round(temp_val, 1) if temp_val is not None else None,
+                    round(rh_val, 1) if rh_val is not None else None,
+                    co2_val,
+                    round(dust_val, 1) if dust_val is not None else None,
+                    json.dumps(quality),
+                    json.dumps(errors),
+                    json.dumps(sensors),
+                    json.dumps(diagnostics),
+                    transport,
+                ),
+            )
+
+        if telemetry_row is not None:
+            self.export_sensor_csv()
+        return {
+            "status": "ingested" if telemetry_row else "health_only",
+            "deviceId": device_id,
+            "messageId": message_id,
+            "telemetry": telemetry_row,
+        }
+
+    def get_sensor_telemetry(
+        self, device_id: str | None = None, limit: int = 200
+    ) -> list[dict]:
+        """Return recent raw sub-hourly readings from `sensor_telemetry`."""
+        with self._connect() as conn:
+            if device_id:
+                rows = conn.execute(
+                    """
+                    SELECT id, device_id, message_id, recorded_at, hour_timestamp, sequence,
+                           temperature, relative_humidity, co2_ppm, dust_estimate,
+                           pm10, pressure, quality_json, errors_json, sensors_json, transport
+                    FROM sensor_telemetry
+                    WHERE device_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (device_id, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, device_id, message_id, recorded_at, hour_timestamp, sequence,
+                           temperature, relative_humidity, co2_ppm, dust_estimate,
+                           pm10, pressure, quality_json, errors_json, sensors_json, transport
+                    FROM sensor_telemetry
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (int(limit),),
+                ).fetchall()
+
+        return [
+            {
+                "id": r["id"],
+                "deviceId": r["device_id"],
+                "messageId": r["message_id"],
+                "recordedAt": r["recorded_at"],
+                "hourTimestamp": r["hour_timestamp"],
+                "sequence": r["sequence"],
+                "temperature": r["temperature"],
+                "relativeHumidity": r["relative_humidity"],
+                "co2Ppm": r["co2_ppm"],
+                "dustEstimate": r["dust_estimate"],
+                "pm10": r["pm10"],
+                "pressure": r["pressure"],
+                "quality": json.loads(r["quality_json"] or "{}"),
+                "errors": json.loads(r["errors_json"] or "{}"),
+                "sensors": json.loads(r["sensors_json"] or "{}"),
+                "transport": r["transport"],
+            }
+            for r in reversed(rows)
+        ]
+
+    def get_fused_readings(
+        self, hours: int = 48, device_id: str | None = None
+    ) -> list[dict]:
+        """Read-time fusion: overlay hourly-averaged sensor readings onto API `observations`.
+
+        Leaves `observations` untouched in SQLite while returning a 7-channel hourly series
+        suitable for AI forecasting or sensor-vs-API comparison.
+        """
+        base = self.get_historical_readings(hours=hours)
+        if not base:
+            return base
+
+        min_hour = base[0]["timestamp"]
+        with self._connect() as conn:
+            if device_id:
+                agg_rows = conn.execute(
+                    """
+                    SELECT hour_timestamp,
+                           AVG(temperature) AS avg_temp,
+                           AVG(relative_humidity) AS avg_rh,
+                           AVG(dust_estimate) AS avg_dust,
+                           AVG(pm10) AS avg_pm10,
+                           AVG(pressure) AS avg_pressure
+                    FROM sensor_telemetry
+                    WHERE device_id = ? AND hour_timestamp >= ?
+                    GROUP BY hour_timestamp
+                    """,
+                    (device_id, min_hour),
+                ).fetchall()
+            else:
+                agg_rows = conn.execute(
+                    """
+                    SELECT hour_timestamp,
+                           AVG(temperature) AS avg_temp,
+                           AVG(relative_humidity) AS avg_rh,
+                           AVG(dust_estimate) AS avg_dust,
+                           AVG(pm10) AS avg_pm10,
+                           AVG(pressure) AS avg_pressure
+                    FROM sensor_telemetry
+                    WHERE hour_timestamp >= ?
+                    GROUP BY hour_timestamp
+                    """,
+                    (min_hour,),
+                ).fetchall()
+
+        by_hour = {r["hour_timestamp"]: r for r in agg_rows}
+        fused = []
+        for item in base:
+            row = dict(item)
+            agg = by_hour.get(row["timestamp"])
+            if agg is not None:
+                if agg["avg_temp"] is not None:
+                    row["temperature"] = round(float(agg["avg_temp"]), 1)
+                if agg["avg_rh"] is not None:
+                    row["relativeHumidity"] = round(float(agg["avg_rh"]), 1)
+                if agg["avg_pressure"] is not None:
+                    row["pressure"] = round(float(agg["avg_pressure"]), 1)
+                if agg["avg_dust"] is not None:
+                    pm25 = round(float(agg["avg_dust"]), 1)
+                    pm10 = (
+                        round(float(agg["avg_pm10"]), 1)
+                        if agg["avg_pm10"] is not None
+                        else round(pm25 * 1.35, 1)
+                    )
+                    aqi = compute_aqi_from_pm(pm25, pm10)
+                    row["pm25"] = pm25
+                    row["pm10"] = pm10
+                    if aqi is not None:
+                        row["aqi"] = int(aqi)
+                    row["source"] = "esp32_sensor"
+                else:
+                    if agg["avg_pm10"] is not None:
+                        row["pm10"] = round(float(agg["avg_pm10"]), 1)
+                    row["source"] = "esp32_fused"
+            fused.append(row)
+        return fused
+
+    def get_devices(self) -> list[dict]:
+        """Return registered edge devices with online, fault, and brownout diagnostics."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM devices ORDER BY device_id").fetchall()
+        now_vn = datetime.now(VN_TZ)
+        devices = []
+        for r in rows:
+            last_seen = datetime.fromisoformat(r["last_seen"])
+            interval = int(r["report_interval_sec"] or 60)
+            age_sec = (now_vn - last_seen).total_seconds()
+            quality_map = json.loads(r["quality_json"] or "{}")
+            errors_map = json.loads(r["errors_json"] or "{}")
+            sensors_map = json.loads(r["sensors_json"] or "{}")
+            diagnostics = json.loads(r["diagnostics_json"] or "{}")
+            faulty_sensors = [
+                {
+                    "sensor": sensor_id,
+                    "status": status,
+                    "error": errors_map.get(sensor_id),
+                }
+                for sensor_id, status in quality_map.items()
+                if status in ("INVALID", "UNAVAILABLE")
+            ]
+            devices.append(
+                {
+                    "deviceId": r["device_id"],
+                    "online": age_sec <= max(90, interval * 3),
+                    "lastSeen": r["last_seen"],
+                    "secondsSinceLastSeen": int(age_sec),
+                    "bootId": r["boot_id"],
+                    "sequence": r["sequence"],
+                    "timeQuality": r["time_quality"],
+                    "reportIntervalSec": interval,
+                    "temperature": r["temperature"],
+                    "relativeHumidity": r["relative_humidity"],
+                    "co2Ppm": r["co2_ppm"],
+                    "dustEstimate": r["dust_estimate"],
+                    "quality": quality_map,
+                    "errors": errors_map,
+                    "sensors": sensors_map,
+                    "diagnostics": diagnostics,
+                    "faultySensors": faulty_sensors,
+                    "transport": r["transport"],
+                }
+            )
+        return devices
+
     def get_historical_readings(self, hours: int = 168) -> list[dict]:
         """Return the last `hours` observations formatted for the React frontend."""
         with self._connect() as conn:
@@ -565,9 +1046,58 @@ class RealtimeDataStore:
             )
 
     def get_alerts(self, latest_forecast: dict | None = None, limit: int = 10) -> list[dict]:
-        """Generate chronological alerts from observed high-AQI spikes and peak forecasts."""
+        """Generate chronological alerts from hardware faults, brownouts, high-AQI spikes, and peak forecasts."""
         history = self.get_historical_readings(hours=168)
         alerts = []
+
+        for dev in self.get_devices():
+            if not dev.get("online"):
+                mins = max(1, int(dev.get("secondsSinceLastSeen", 0) // 60))
+                alerts.append(
+                    {
+                        "id": f"alert-offline-{dev['deviceId']}",
+                        "type": "device_offline",
+                        "message": (
+                            f"{dev['deviceId']}: Edge node is OFFLINE "
+                            f"(last seen {mins}m ago)"
+                        ),
+                        "aqiValue": None,
+                        "timestamp": dev["lastSeen"],
+                    }
+                )
+                continue
+
+            diag = dev.get("diagnostics") or {}
+            brownout_count = int(diag.get("brownoutCount") or 0)
+            if diag.get("resetReason") == "BROWNOUT" or brownout_count > 0:
+                alerts.append(
+                    {
+                        "id": f"alert-brownout-{dev['deviceId']}",
+                        "type": "hardware_brownout",
+                        "message": (
+                            f"{dev['deviceId']}: Brownout reset detected "
+                            f"(last: {diag.get('resetReason', 'UNKNOWN')}, total: {brownout_count}) — "
+                            f"check USB cable or external 5V power supply"
+                        ),
+                        "aqiValue": None,
+                        "timestamp": dev["lastSeen"],
+                    }
+                )
+            for fs in dev.get("faultySensors") or []:
+                sensor_label = str(fs["sensor"]).upper()
+                err_suffix = f" ({fs['error']})" if fs.get("error") else ""
+                alerts.append(
+                    {
+                        "id": f"alert-sensor-{dev['deviceId']}-{fs['sensor']}",
+                        "type": "sensor_fault",
+                        "message": (
+                            f"{dev['deviceId']}: Sensor {sensor_label} is "
+                            f"{fs['status']}{err_suffix}"
+                        ),
+                        "aqiValue": None,
+                        "timestamp": dev["lastSeen"],
+                    }
+                )
 
         if latest_forecast and (
             latest_forecast.get("predicted_aqi", 0) >= 200

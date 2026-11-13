@@ -7,3 +7,4 @@ torch
 optuna
 xgboost
 optuna-integration
+paho-mqtt

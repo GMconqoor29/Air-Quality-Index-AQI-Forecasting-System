@@ -375,9 +375,20 @@ For the full breakdown of train/validation performance, hyperparameter analysis,
 
 ---
 
+## AirSense IoT Integration
+
+The ESP32-S3 node from the AirSense project (DHT22 + SCD40) feeds the forecasting backend.
+
+- **Firmware:** [firmware/airsense_s3](firmware/airsense_s3/README.md) (PlatformIO; copy `include/config/secrets.example.h` to `secrets.h`, which is git-ignored). It publishes AirSense v1 telemetry to `airsense/<deviceId>/telemetry`.
+- **MQTT bridge:** `src/serving/mqtt_bridge.py` subscribes to that topic. Enable it in `.env` (`MQTT_ENABLED=true`, `MQTT_URI=tcp://host:1883` or `ssl://host:8883`, plus `MQTT_USERNAME`/`MQTT_PASSWORD`) and `pip install paho-mqtt`. `POST /api/telemetry` also accepts the same payload over HTTP.
+- **Sensor fusion:** the node supplies temperature and humidity. PM2.5/PM10 come from the node's dust estimate when it is `VALID`, otherwise from the latest OpenAQ reading; pressure comes from Open-Meteo. Such rows are tagged `esp32_fused`. Invalid or null readings only update device health, never the model input.
+- **Dashboard:** `GET /api/devices` powers the "AirSense Edge Node" card and the status ribbon.
+
+---
+
 ## Future Work
 
-- Integrate real-time IoT ingestion via REST API or MQTT instead of running offline on static CSV files
+- ~~Integrate real-time IoT ingestion via REST API or MQTT~~ (done, see above)
 - Improve forecasting of high AQI spikes (>200) using Huber Loss, Quantile Loss, or oversampling
 - Extend hyperparameter tuning coverage and trial budget for XGBoost
 - Extend to simultaneous multi-horizon forecasting (for example, predict t+1 through t+24 in one model) instead of training separate single-horizon runs

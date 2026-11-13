@@ -180,35 +180,31 @@ function generateAlertHistory() {
 
 /* ─────────────────────────────────────────────
    Public API functions (Connected to Real-Time Backend /api -> :5000)
+   Set VITE_USE_MOCK=true only when running the UI standalone without backend.
 ───────────────────────────────────────────── */
+
+const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
 
 /**
  * Trigger an immediate OpenAQ + Sensor synchronization on the backend.
  */
 export async function syncTelemetryBackend() {
-  try {
-    const res = await api.post('/sync');
-    return res.data;
-  } catch {
-    return null;
-  }
+  if (USE_MOCK) return null;
+  const res = await api.post('/sync');
+  return res.data;
 }
 
 /**
- * Fetch the current sensor reading (from ESP32 / OpenAQ Location 4946813).
+ * Fetch the current reading (`source='fused'` overlays ESP32 readings onto OpenAQ/Open-Meteo).
  */
-export async function fetchCurrentReading() {
-  try {
-    const res = await api.get('/current');
-    if (res.data && typeof res.data.aqi === 'number') {
-      return res.data;
-    }
-  } catch {
-    // Fallback to simulated series if backend is offline
+export async function fetchCurrentReading({ source = 'fused' } = {}) {
+  if (USE_MOCK) {
+    await delay(120);
+    const { points } = getSeries();
+    return { ...points[points.length - 1] };
   }
-  await delay(120);
-  const { points } = getSeries();
-  return { ...points[points.length - 1] };
+  const res = await api.get('/current', { params: { source } });
+  return res.data;
 }
 
 /**
@@ -217,35 +213,32 @@ export async function fetchCurrentReading() {
  * @param {object} [opts]
  * @param {1|6} [opts.horizon=1] Forecast horizon in hours.
  * @param {string} [opts.model='Best available'] Model name.
+ * @param {string} [opts.source='fused'] Series source ('fused' or 'api').
  */
-export async function fetchForecast({ horizon = 1, model = 'Best available' } = {}) {
-  try {
-    const res = await api.get('/forecast', { params: { horizon, model } });
-    if (res.data && typeof res.data.predicted_aqi === 'number') {
-      return res.data;
-    }
-  } catch {
-    // Fallback to simulated forecast if backend is offline
+export async function fetchForecast({ horizon = 1, model = 'Best available', source = 'fused' } = {}) {
+  if (USE_MOCK) {
+    await delay(180);
+    const { points } = getSeries();
+    const last = points[points.length - 1];
+
+    const drift = horizon === 6 ? round((last.aqi - points[points.length - 7].aqi) * 0.6, 0) : 0;
+    const predicted_aqi = Math.round(clamp(last.aqi + drift, 20, 350));
+    const margin = horizon === 6 ? round(16 + Math.abs(drift) * 0.4, 0) : round(10, 0);
+
+    const model_used = model === 'Best available' ? 'Tuned XGBoost' : model;
+
+    return {
+      predicted_aqi,
+      model_used,
+      confidence_interval: [
+        Math.max(0, predicted_aqi - margin),
+        Math.min(500, predicted_aqi + margin),
+      ],
+      horizon,
+    };
   }
-  await delay(180);
-  const { points } = getSeries();
-  const last = points[points.length - 1];
-
-  const drift = horizon === 6 ? round((last.aqi - points[points.length - 7].aqi) * 0.6, 0) : 0;
-  const predicted_aqi = Math.round(clamp(last.aqi + drift, 20, 350));
-  const margin = horizon === 6 ? round(16 + Math.abs(drift) * 0.4, 0) : round(10, 0);
-
-  const model_used = model === 'Best available' ? 'Tuned XGBoost' : model;
-
-  return {
-    predicted_aqi,
-    model_used,
-    confidence_interval: [
-      Math.max(0, predicted_aqi - margin),
-      Math.min(500, predicted_aqi + margin),
-    ],
-    horizon,
-  };
+  const res = await api.get('/forecast', { params: { horizon, model, source } });
+  return res.data;
 }
 
 /**
@@ -253,51 +246,67 @@ export async function fetchForecast({ horizon = 1, model = 'Best available' } = 
  *
  * @param {number} hours Number of past hours to retrieve (default 48).
  * @param {string} [model='Best available'] Model name for rolling t+1 predictions.
+ * @param {string} [source='fused'] Series source ('fused' or 'api').
  */
-export async function fetchHistoricalData(hours = 48, model = 'Best available') {
-  try {
-    const res = await api.get('/historical', { params: { hours, model } });
-    if (Array.isArray(res.data) && res.data.length > 0) {
-      return res.data;
-    }
-  } catch {
-    // Fallback to simulated series if backend is offline
+export async function fetchHistoricalData(hours = 48, model = 'Best available', source = 'fused') {
+  if (USE_MOCK) {
+    await delay(200);
+    const { points } = getSeries();
+    return points.slice(-hours);
   }
-  await delay(200);
-  const { points } = getSeries();
-  return points.slice(-hours);
+  const res = await api.get('/historical', { params: { hours, model, source } });
+  return Array.isArray(res.data) ? res.data : [];
 }
 
 /**
  * Fetch model comparison metrics from the backend.
  */
 export async function fetchModelComparison() {
-  try {
-    const res = await api.get('/model-comparison');
-    if (Array.isArray(res.data) && res.data.length > 0) {
-      return res.data;
-    }
-  } catch {
-    // Fallback
+  if (USE_MOCK) {
+    await delay(140);
+    return MODEL_COMPARISON_DATA;
   }
-  await delay(140);
-  return MODEL_COMPARISON_DATA;
+  const res = await api.get('/model-comparison');
+  return Array.isArray(res.data) ? res.data : MODEL_COMPARISON_DATA;
 }
 
 /**
  * Fetch alert history (last N alerts).
  */
 export async function fetchAlertHistory() {
+  if (USE_MOCK) {
+    await delay(140);
+    return generateAlertHistory();
+  }
+  const res = await api.get('/alerts');
+  return Array.isArray(res.data) ? res.data : [];
+}
+
+/**
+ * Fetch raw sub-hourly ESP32 sensor telemetry (includes CO2 ppm from SCD40).
+ */
+export async function fetchSensorTelemetry(deviceId = null, limit = 120) {
+  if (USE_MOCK) return [];
+  const params = { limit };
+  if (deviceId) params.deviceId = deviceId;
+  const res = await api.get('/sensor-telemetry', { params });
+  return Array.isArray(res.data?.items) ? res.data.items : [];
+}
+
+/**
+ * Fetch AirSense edge-node status (ESP32-S3 + extensible SensorDriver array) and MQTT bridge health.
+ * Returns { devices: [], mqtt: { enabled } } and never fakes a device when offline.
+ */
+export async function fetchDevices() {
   try {
-    const res = await api.get('/alerts');
-    if (Array.isArray(res.data)) {
+    const res = await api.get('/devices');
+    if (res.data && Array.isArray(res.data.devices)) {
       return res.data;
     }
   } catch {
-    // Fallback
+    // Backend unreachable or older endpoint: report empty devices cleanly.
   }
-  await delay(140);
-  return generateAlertHistory();
+  return { devices: [], mqtt: { enabled: false } };
 }
 
 export default api;

@@ -11,17 +11,17 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { FiArrowDownRight, FiArrowRight, FiArrowUpRight, FiCpu } from 'react-icons/fi';
+import { FiCpu } from 'react-icons/fi';
 import { FORECAST_MODELS, fetchForecast, fetchHistoricalData } from '../../api/aqiApi';
 import { AQI_CATEGORIES, formatAQI, formatDateTime, getAQICategory } from '../../utils/aqiHelpers';
 
 const METRICS = [
-  { key: 'aqi', code: 'INDEX', label: 'AQI (Actual vs Forecast)', unit: '', color: '#14b8a6', decimals: 0 },
-  { key: 'pm25', code: 'PM₂.₅', label: 'PM2.5', unit: ' µg/m³', color: '#f59e0b', decimals: 1 },
-  { key: 'pm10', code: 'PM₁₀', label: 'PM10', unit: ' µg/m³', color: '#fb923c', decimals: 1 },
-  { key: 'temperature', code: 'T_amb', label: 'Temp', unit: ' °C', color: '#ef4444', decimals: 1 },
-  { key: 'relativeHumidity', code: 'RH', label: 'Humidity', unit: ' %', color: '#38bdf8', decimals: 1 },
-  { key: 'pressure', code: 'P_atm', label: 'Pressure', unit: ' hPa', color: '#a855f7', decimals: 1 },
+  { key: 'aqi', label: 'AQI (Actual & Forecast)', unit: '', color: '#14b8a6', decimals: 0 },
+  { key: 'pm25', label: 'PM2.5', unit: ' µg/m³', color: '#f59e0b', decimals: 1 },
+  { key: 'pm10', label: 'PM10', unit: ' µg/m³', color: '#fb923c', decimals: 1 },
+  { key: 'temperature', label: 'Temperature', unit: ' °C', color: '#ef4444', decimals: 1 },
+  { key: 'relativeHumidity', label: 'Humidity', unit: ' %', color: '#38bdf8', decimals: 1 },
+  { key: 'pressure', label: 'Pressure', unit: ' hPa', color: '#a855f7', decimals: 1 },
 ];
 
 const RANGES = [
@@ -235,7 +235,7 @@ export default function SensorChart({ data = [], currentAqi, loading, error }) {
       {/* LEFT PANEL: Next-Hour (t+1h) Point Forecast & Model Control */}
       <div className="forecast-studio-sidebar">
         <div className="forecast-controls">
-          <span className="forecast-horizon-pill mono">HORIZON // t+1h</span>
+          <span className="forecast-horizon-pill mono">Next 1-Hour Forecast</span>
           <select
             className="select mono"
             value={model}
@@ -257,27 +257,11 @@ export default function SensorChart({ data = [], currentAqi, loading, error }) {
             <>
               <div className="forecast-hero">
                 <div className="forecast-hero-left">
-                  <span className="forecast-kicker mono">PROJECTED INDEX // T+1H</span>
+                  <span className="forecast-kicker mono">PROJECTED AQI</span>
                   <div className="forecast-value-row">
                     <span className="forecast-value mono" style={{ color: category.color }}>
                       {formatAQI(forecast.predicted_aqi)}
                     </span>
-                    {delta !== null && (
-                      <span
-                        className={`forecast-delta mono ${
-                          delta > 0 ? 'is-rising' : delta < 0 ? 'is-falling' : 'is-flat'
-                        }`}
-                      >
-                        {delta > 0 ? (
-                          <FiArrowUpRight aria-hidden="true" />
-                        ) : delta < 0 ? (
-                          <FiArrowDownRight aria-hidden="true" />
-                        ) : (
-                          <FiArrowRight aria-hidden="true" />
-                        )}
-                        {delta > 0 ? `+${delta}` : delta} vs now
-                      </span>
-                    )}
                   </div>
 
                   <div
@@ -303,17 +287,16 @@ export default function SensorChart({ data = [], currentAqi, loading, error }) {
                 </div>
               </div>
 
-              {/* Trajectory comparison strip: NOW -> t+1h */}
+              {/* Trajectory comparison strip: NOW -> FORECAST */}
               <div className="forecast-trajectory">
                 <div className="trajectory-node">
-                  <span className="trajectory-step mono">NOW (t₀)</span>
+                  <span className="trajectory-step mono">NOW</span>
                   <span className="trajectory-val mono">
                     {resolvedCurrentAqi != null ? formatAQI(resolvedCurrentAqi) : '—'}
                   </span>
                 </div>
-                <span className="trajectory-arrow mono">→</span>
                 <div className="trajectory-node is-selected">
-                  <span className="trajectory-step mono">FORECAST (t + 1h)</span>
+                  <span className="trajectory-step mono">FORECAST</span>
                   <span className="trajectory-val mono" style={{ color: category.color }}>
                     {formatAQI(forecast.predicted_aqi)}
                   </span>
@@ -351,7 +334,6 @@ export default function SensorChart({ data = [], currentAqi, loading, error }) {
                 className={metric === m.key ? 'active' : ''}
                 onClick={() => setMetric(m.key)}
               >
-                <span className="segmented-code mono">{m.code}</span>
                 <span>{m.label}</span>
               </button>
             ))}
@@ -388,7 +370,7 @@ export default function SensorChart({ data = [], currentAqi, loading, error }) {
             </div>
             {isAqi && stats.liveMae != null && (
               <div className="chart-stat-pill">
-                <span className="chart-stat-label mono">LIVE MAE ({activeModelName})</span>
+                <span className="chart-stat-label mono">LIVE MAE</span>
                 <span className="chart-stat-val mono" style={{ color: PRED_COLOR }}>
                   {stats.liveMae} AQI
                 </span>
@@ -396,7 +378,7 @@ export default function SensorChart({ data = [], currentAqi, loading, error }) {
             )}
             {isAqi && stats.liveRmse != null && (
               <div className="chart-stat-pill">
-                <span className="chart-stat-label mono">LIVE RMSE ({activeModelName})</span>
+                <span className="chart-stat-label mono">LIVE RMSE</span>
                 <span className="chart-stat-val mono" style={{ color: PRED_COLOR }}>
                   {stats.liveRmse} AQI
                 </span>
@@ -405,10 +387,18 @@ export default function SensorChart({ data = [], currentAqi, loading, error }) {
             {isAqi && (
               <div className="chart-stat-pill">
                 <span className="chart-stat-label mono">SERIES</span>
-                <span className="chart-stat-val mono" style={{ fontSize: '0.76rem' }}>
+                <span
+                  className="chart-stat-val mono"
+                  style={{
+                    fontSize: '0.76rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'flex-end',
+                    gap: '3px',
+                  }}
+                >
                   <span style={{ color: '#14b8a6' }}>━ Actual (OpenAQ)</span>
-                  {'  '}
-                  <span style={{ color: PRED_COLOR }}>┅ {activeModelName} (t+1)</span>
+                  <span style={{ color: PRED_COLOR }}>┅ {activeModelName}</span>
                 </span>
               </div>
             )}

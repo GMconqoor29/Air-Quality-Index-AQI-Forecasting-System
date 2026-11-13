@@ -20,6 +20,7 @@ import SensorReadings from './components/SensorReadings/SensorReadings';
 import SensorChart from './components/SensorChart/SensorChart';
 import ModelComparison from './components/ModelComparison/ModelComparison';
 import AlertPanel from './components/AlertPanel/AlertPanel';
+import DeviceStatus from './components/DeviceStatus/DeviceStatus';
 import { AQI_CATEGORIES, formatDateTime, getAQICategory } from './utils/aqiHelpers';
 import './App.css';
 
@@ -56,6 +57,8 @@ export default function App() {
     historical,
     modelComparison,
     alerts,
+    deviceInfo,
+    sensorTelemetry,
     loading,
     refreshing,
     error,
@@ -67,6 +70,38 @@ export default function App() {
 
   const meta = PAGE_META[activePage];
   const currentCategory = getAQICategory(current?.aqi);
+  const devices = deviceInfo?.devices ?? [];
+  const primaryDevice = devices[0];
+
+  const offlineDevices = devices.filter((dev) => dev.online === false);
+
+  const sensorFaults = devices
+    .filter((dev) => dev.online !== false)
+    .flatMap((dev) => {
+      const entries =
+        Array.isArray(dev.faultySensors) && dev.faultySensors.length > 0
+          ? dev.faultySensors
+          : Object.entries(dev.quality ?? {})
+              .filter(([, state]) => state === 'INVALID' || state === 'UNAVAILABLE')
+              .map(([sensor, status]) => ({
+                sensor,
+                status,
+                error: dev.errors?.[sensor] ?? null,
+              }));
+      return entries.map((item) => ({
+        deviceId: dev.deviceId,
+        sensor: item.sensor,
+        status: item.status,
+        error: item.error,
+      }));
+    });
+
+  const brownoutDevices = devices
+    .filter((dev) => dev.online !== false)
+    .filter((dev) => {
+      const diag = dev.diagnostics ?? {};
+      return diag.resetReason === 'BROWNOUT' || Number(diag.brownoutCount || 0) > 0;
+    });
 
   return (
     <div
@@ -85,6 +120,8 @@ export default function App() {
           lastUpdated={lastUpdated}
           currentAqi={current?.aqi}
           alertCount={alerts.length}
+          devices={devices}
+          mqtt={deviceInfo?.mqtt}
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
         />
@@ -95,12 +132,21 @@ export default function App() {
             <div className="telemetry-ribbon-group">
               <span className="telemetry-pill">
                 <FiMapPin aria-hidden="true" />
-                HANOI BASIN · 21.0285°N 105.8542°E
+                HANOI BASIN (ĐHBK) · 21.0056°N 105.8433°E
               </span>
               <span className="telemetry-sep">/</span>
               <span className="telemetry-item">TENSOR: 48H × 7 CHANNELS</span>
               <span className="telemetry-sep">/</span>
               <span className="telemetry-item">HORIZON: T+1H</span>
+              {primaryDevice && (
+                <>
+                  <span className="telemetry-sep">/</span>
+                  <span className="telemetry-item">
+                    {primaryDevice.deviceId} · {primaryDevice.online ? 'ONLINE' : 'OFFLINE'} · SEQ #
+                    {primaryDevice.sequence ?? '—'}
+                  </span>
+                </>
+              )}
             </div>
             <div className="telemetry-ribbon-group">
               {lastUpdated && (
@@ -150,11 +196,60 @@ export default function App() {
             </div>
           )}
 
+          {offlineDevices.length > 0 && (
+            <div className="banner banner-warning" role="status">
+              <strong>
+                <FiInfo aria-hidden="true" /> Edge Node Offline:{' '}
+              </strong>
+              {offlineDevices
+                .map((d) => {
+                  const mins = Math.max(1, Math.floor((d.secondsSinceLastSeen || 0) / 60));
+                  return `${d.deviceId} (last seen ${mins}m ago)`;
+                })
+                .join(' | ')}
+            </div>
+          )}
+
+          {sensorFaults.length > 0 && (
+            <div className="banner banner-error" role="alert">
+              <strong>
+                <FiAlertTriangle aria-hidden="true" /> Sensor Fault Detected:{' '}
+              </strong>
+              {sensorFaults
+                .map(
+                  (f) =>
+                    `${f.deviceId} · ${String(f.sensor).toUpperCase()} (${f.status}${
+                      f.error ? ` — ${f.error}` : ''
+                    })`
+                )
+                .join(' | ')}
+            </div>
+          )}
+
+          {brownoutDevices.length > 0 && (
+            <div className="banner banner-warning" role="status">
+              <strong>
+                <FiInfo aria-hidden="true" /> ESP32 Power Warning (Brownout):{' '}
+              </strong>
+              {brownoutDevices
+                .map((d) => {
+                  const diag = d.diagnostics ?? {};
+                  return `${d.deviceId} (${diag.resetReason ?? 'BROWNOUT'}, total resets: ${
+                    diag.brownoutCount ?? 0
+                  })`;
+                })
+                .join(' | ')}{' '}
+              — Check USB cable quality / use external 5V power or add a 470 µF–1000 µF capacitor on 3.3V/5V.
+            </div>
+          )}
+
           <div className="page-body fade-in" key={activePage}>
             {activePage === 'dashboard' && (
               <DashboardPage
                 current={current}
                 historical={historical}
+                deviceInfo={deviceInfo}
+                sensorTelemetry={sensorTelemetry}
                 loading={loading}
                 error={error}
                 onViewModels={() => setActivePage('models')}
@@ -196,10 +291,13 @@ export default function App() {
 function DashboardPage({
   current,
   historical,
+  deviceInfo,
+  sensorTelemetry,
   loading,
   error,
   onViewModels,
 }) {
+  const primaryDevice = deviceInfo?.devices?.[0];
   return (
     <div className="dashboard-grid">
       <Card
@@ -214,23 +312,23 @@ function DashboardPage({
       <Card
         code="MOD-02"
         title="IoT Sensor Array Telemetry"
-        subtitle="Particulate matter & meteorological boundary-layer channels (24h sparklines)"
+        subtitle="Particulate matter, meteorology & SCD40 CO₂ (sparklines)"
         icon={FiCloud}
       >
-        <SensorReadings current={current} historical={historical} />
+        <SensorReadings
+          current={current}
+          historical={historical}
+          co2Ppm={primaryDevice?.co2Ppm}
+          sensorTelemetry={sensorTelemetry}
+        />
       </Card>
 
       <Card
         code="MOD-03"
-        title="AI Forecast (t+1h) & Historical Verification"
+        title="AI Forecast & Historical Verification"
         subtitle="Synced model selector: 1-hour ahead projection, 90% CI & rolling Predicted vs. OpenAQ waveform"
         icon={FiTrendingUp}
         className="col-span-2"
-        action={
-          <button type="button" className="card-link-btn mono" onClick={onViewModels}>
-            COMPARE 10 MODELS →
-          </button>
-        }
       >
         <SensorChart
           data={historical}
@@ -238,6 +336,16 @@ function DashboardPage({
           loading={loading}
           error={error}
         />
+      </Card>
+
+      <Card
+        code="MOD-04"
+        title="AirSense Edge Node"
+        subtitle="ESP32-S3 + DHT22/SCD40 over MQTT; fused with OpenAQ PM and Open-Meteo pressure"
+        icon={FiCpu}
+        className="col-span-2"
+      >
+        <DeviceStatus devices={deviceInfo.devices} mqtt={deviceInfo.mqtt} />
       </Card>
     </div>
   );
@@ -361,10 +469,10 @@ function AboutPage() {
             thermal inversions and seasonal monsoon transitions.
           </p>
           <p>
-            This web interface operates on a deterministic diurnal telemetry simulator (
-            <code>frontend/src/api/aqiApi.js</code>) that preserves realistic rush-hour peaks,
-            overnight decay, and holdout benchmark metrics while remaining ready for drop-in Flask
-            REST API integration.
+            Live inference fuses reference air-quality observations (OpenAQ v3 Location 4946813 -
+            ĐHBK & Open-Meteo pressure/weather) with real-time ESP32-S3 telemetry over MQTT (DHT22,
+            SCD40 CO₂, and plug-and-play SensorDriver channels) via{' '}
+            <code>src/serving/server.py</code>.
           </p>
         </Card>
       </div>
